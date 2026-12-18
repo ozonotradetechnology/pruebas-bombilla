@@ -1,0 +1,920 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SmartOzone Control | ESP32 + Firebase</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Plus Jakarta Sans', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        body { background-color: #f4f6f8; color: #1e293b; overflow-x: hidden; }
+        .ozone-glow-on { filter: drop-shadow(0 12px 24px rgba(6, 182, 212, 0.42)); transform: scale(1.02); }
+        .ozone-ambient-bg { background: radial-gradient(circle at center, rgba(34, 211, 238, 0.22) 0%, rgba(255, 255, 255, 0) 70%); }
+        @keyframes ozoneFloat { 0% { transform: translateX(0px) translateY(0px) scale(0.7); opacity: 0; } 20% { opacity: 0.9; } 100% { transform: translateX(38px) translateY(-10px) scale(1.55); opacity: 0; } }
+        @keyframes ozoneFloatDown { 0% { transform: translateX(0px) translateY(0px) scale(0.6); opacity: 0; } 25% { opacity: 0.85; } 100% { transform: translateX(42px) translateY(10px) scale(1.45); opacity: 0; } }
+        .ozone-particle { animation: ozoneFloat 1.8s ease-out infinite; }
+        .ozone-particle-alt { animation: ozoneFloatDown 2.1s ease-out infinite; }
+        .delay-1 { animation-delay: 0.2s; } .delay-2 { animation-delay: 0.6s; } .delay-3 { animation-delay: 1.0s; } .delay-4 { animation-delay: 1.4s; }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #f1f5f9; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col antialiased selection:bg-cyan-500/20 selection:text-cyan-900">
+
+    <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+    <header class="sticky top-0 z-30 bg-white/85 backdrop-blur-md border-b border-slate-200/80">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+            <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-2xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center shadow-md shadow-cyan-500/20">
+                    <i data-lucide="wind" class="w-5 h-5 text-white"></i>
+                </div>
+                <div>
+                    <h1 class="font-extrabold text-base sm:text-lg tracking-tight text-slate-900 leading-tight">
+                        Smart<span class="text-cyan-600">Ozone</span> Cloud
+                    </h1>
+                    <p class="text-[11px] font-medium text-slate-500 hidden sm:block">Sincronización Firebase • 2 Generadores O₃</p>
+                </div>
+            </div>
+            <div class="flex items-center gap-2.5">
+                <div id="connection-badge" class="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-slate-100 border border-slate-200 text-xs font-semibold">
+                    <span id="conn-dot" class="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
+                    <span id="conn-text" class="text-slate-700">Conectando Firebase...</span>
+                </div>
+                <button onclick="toggleModal('settings-modal')" class="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 border border-slate-200 text-slate-600 hover:text-slate-900 transition" title="Configuración Firebase">
+                    <i data-lucide="settings" class="w-4 h-4 sm:w-5 sm:h-5"></i>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+        <div class="mb-6 bg-white border border-slate-200/90 rounded-2xl p-1.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-1.5 shadow-sm">
+            <button onclick="setOperationMode('manual')" id="mode-btn-manual" class="mode-tab py-2.5 px-3 rounded-xl text-sm font-bold flex items-center justify-center gap-2 transition-all bg-blue-600 text-white shadow-sm">
+                <i data-lucide="power" class="w-4 h-4"></i><span>Control Manual</span>
+            </button>
+            <button onclick="setOperationMode('schedule')" id="mode-btn-schedule" class="mode-tab py-2.5 px-3 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 transition-all text-slate-600 hover:text-slate-900 hover:bg-slate-100">
+                <i data-lucide="calendar-clock" class="w-4 h-4"></i><span>Horario y Ciclos</span>
+            </button>
+            <button onclick="setOperationMode('interval')" id="mode-btn-interval" class="mode-tab py-2.5 px-3 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 transition-all text-slate-600 hover:text-slate-900 hover:bg-slate-100">
+                <i data-lucide="repeat" class="w-4 h-4"></i><span>Intervalos (24/7)</span>
+            </button>
+            <button onclick="setOperationMode('dual')" id="mode-btn-dual" class="mode-tab py-2.5 px-3 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 transition-all text-slate-600 hover:text-slate-900 hover:bg-slate-100">
+                <i data-lucide="layers" class="w-4 h-4"></i><span>2 Máquinas Independientes</span>
+            </button>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div class="lg:col-span-5 flex flex-col gap-6">
+                <div id="ozone-card" class="relative overflow-hidden bg-white border border-slate-200/90 rounded-3xl p-6 sm:p-8 flex flex-col items-center justify-between text-center shadow-sm transition-all duration-500">
+                    <div id="ambient-layer" class="absolute inset-0 pointer-events-none opacity-0 transition-opacity duration-700 ozone-ambient-bg"></div>
+                    <div class="w-full flex items-center justify-between z-10 mb-4">
+                        <span id="channel-label" class="text-xs font-bold uppercase tracking-wider text-slate-500 bg-slate-100 px-3 py-1 rounded-full border border-slate-200">Global • O₃ #1 + #2</span>
+                        <span id="active-mode-badge" class="text-xs font-bold text-blue-700 bg-blue-50 border border-blue-200 px-3 py-1 rounded-full">Modo Manual</span>
+                    </div>
+                    <div class="relative my-4 z-10 cursor-pointer group w-full flex justify-center" onclick="handleManualToggle()">
+                        <div id="ozone-svg-wrapper" class="transition-all duration-500 ease-out transform group-hover:scale-105">
+                            <svg class="w-56 h-44 sm:w-64 sm:h-48" viewBox="0 0 260 190" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                <path d="M58 58V40C58 34.4772 62.4772 30 68 30H122C127.523 30 132 34.4772 132 40V58" stroke="#64748B" stroke-width="6" stroke-linecap="round"/>
+                                <rect x="28" y="56" width="134" height="94" rx="14" fill="#E2E8F0" stroke="#94A3B8" stroke-width="4" id="ozone-body"/>
+                                <rect x="40" y="68" width="60" height="70" rx="8" fill="#1E293B"/>
+                                <text x="70" y="106" text-anchor="middle" fill="#64748B" font-family="Plus Jakarta Sans, sans-serif" font-weight="800" font-size="24" id="ozone-text">O₃</text>
+                                <circle cx="70" cy="124" r="5" fill="#475569" id="ozone-led"/>
+                                <rect x="110" y="68" width="40" height="70" rx="6" fill="#334155" stroke="#475569" stroke-width="2"/>
+                                <circle cx="130" cy="103" r="14" fill="#0F172A" stroke="#64748B" stroke-width="2.5" id="ozone-nozzle"/>
+                                <circle cx="130" cy="103" r="7" fill="#1E293B" id="ozone-core"/>
+                                <rect x="42" y="150" width="22" height="10" rx="4" fill="#475569"/>
+                                <rect x="126" y="150" width="22" height="10" rx="4" fill="#475569"/>
+                                <g id="ozone-stream" class="opacity-0 transition-opacity duration-500">
+                                    <path d="M164 90C178 90 184 78 198 78" stroke="#06B6D4" stroke-width="3" stroke-linecap="round" opacity="0.65" class="ozone-particle"/>
+                                    <path d="M166 103C184 103 196 103 216 103" stroke="#22D3EE" stroke-width="3.5" stroke-linecap="round" opacity="0.8" class="ozone-particle delay-1"/>
+                                    <path d="M164 116C178 116 184 128 198 128" stroke="#06B6D4" stroke-width="3" stroke-linecap="round" opacity="0.65" class="ozone-particle-alt delay-2"/>
+                                    <circle cx="176" cy="96" r="6" fill="#22D3EE" opacity="0.7" class="ozone-particle"/>
+                                    <circle cx="188" cy="110" r="8" fill="#67E8F9" opacity="0.6" class="ozone-particle-alt delay-1"/>
+                                    <circle cx="198" cy="88" r="5" fill="#06B6D4" opacity="0.75" class="ozone-particle delay-2"/>
+                                    <circle cx="206" cy="102" r="9" fill="#A5F3FC" opacity="0.55" class="ozone-particle delay-3"/>
+                                    <circle cx="192" cy="122" r="5.5" fill="#22D3EE" opacity="0.65" class="ozone-particle-alt delay-4"/>
+                                    <text x="220" y="92" fill="#0891B2" font-family="Plus Jakarta Sans, sans-serif" font-weight="800" font-size="13" class="ozone-particle delay-1">O₃</text>
+                                    <text x="226" y="122" fill="#06B6D4" font-family="Plus Jakarta Sans, sans-serif" font-weight="800" font-size="11" class="ozone-particle-alt delay-3">O₃</text>
+                                </g>
+                            </svg>
+                        </div>
+                    </div>
+                    <div class="z-10 mb-6">
+                        <h2 id="ozone-status-text" class="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-700 transition-colors">OZONO APAGADO</h2>
+                        <p id="ozone-substatus" class="text-xs sm:text-sm text-slate-500 mt-1 font-medium">Relé SSR abierto (Sin emisión de O₃)</p>
+                    </div>
+                    <button id="main-power-btn" onclick="handleManualToggle()" class="z-10 w-full py-4 px-6 rounded-2xl font-bold text-base sm:text-lg flex items-center justify-center gap-3 transition-all duration-300 bg-slate-900 hover:bg-slate-800 text-white shadow-md active:scale-[0.98]">
+                        <i data-lucide="power" class="w-6 h-6"></i>
+                        <span id="power-btn-label">ENCENDER OZONO</span>
+                    </button>
+                </div>
+
+                <div class="bg-white border border-slate-200/90 rounded-2xl p-5 flex items-center justify-between shadow-sm">
+                    <div class="flex items-center gap-3.5">
+                        <div class="p-3 rounded-xl bg-cyan-50 text-cyan-600 border border-cyan-100"><i data-lucide="clock" class="w-6 h-6"></i></div>
+                        <div>
+                            <p class="text-xs text-slate-500 font-semibold">Hora Local / Sincronización</p>
+                            <p id="live-clock" class="text-xl font-mono font-bold text-slate-900 tracking-wider">00:00:00</p>
+                        </div>
+                    </div>
+                    <div class="text-right">
+                        <p class="text-xs text-slate-500 font-medium">Tiempo activa hoy</p>
+                        <p id="uptime-counter" class="text-sm font-mono font-bold text-cyan-600">00m 00s</p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="lg:col-span-7 flex flex-col gap-6">
+                <div id="panel-manual" class="bg-white border border-slate-200/90 rounded-3xl p-6 shadow-sm">
+                    <div class="flex items-start justify-between mb-4">
+                        <div>
+                            <h3 class="text-lg font-bold text-slate-900 flex items-center gap-2"><i data-lucide="sliders" class="w-5 h-5 text-blue-600"></i>Control Directo e Instantáneo (Global)</h3>
+                            <p class="text-sm text-slate-500 mt-1">Controla la salida principal directamente desde cualquier lugar. Las programaciones horarias e intervalos están en pausa.</p>
+                        </div>
+                    </div>
+                    <div class="mt-6 pt-6 border-t border-slate-100">
+                        <h4 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3">Impulso rápido (Encender y apagar automáticamente tras...)</h4>
+                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                            <button onclick="triggerQuickPulse(1)" class="py-3 px-3 rounded-xl bg-slate-50 hover:bg-blue-50 hover:border-blue-300 border border-slate-200 text-sm font-medium text-slate-700 transition flex flex-col items-center gap-1"><span class="text-blue-600 font-extrabold">1 Min</span><span class="text-[11px] text-slate-500">Pulso breve</span></button>
+                            <button onclick="triggerQuickPulse(5)" class="py-3 px-3 rounded-xl bg-slate-50 hover:bg-blue-50 hover:border-blue-300 border border-slate-200 text-sm font-medium text-slate-700 transition flex flex-col items-center gap-1"><span class="text-blue-600 font-extrabold">5 Min</span><span class="text-[11px] text-slate-500">Cortesía</span></button>
+                            <button onclick="triggerQuickPulse(15)" class="py-3 px-3 rounded-xl bg-slate-50 hover:bg-blue-50 hover:border-blue-300 border border-slate-200 text-sm font-medium text-slate-700 transition flex flex-col items-center gap-1"><span class="text-blue-600 font-extrabold">15 Min</span><span class="text-[11px] text-slate-500">Desinfección</span></button>
+                            <button onclick="triggerQuickPulse(30)" class="py-3 px-3 rounded-xl bg-slate-50 hover:bg-blue-50 hover:border-blue-300 border border-slate-200 text-sm font-medium text-slate-700 transition flex flex-col items-center gap-1"><span class="text-blue-600 font-extrabold">30 Min</span><span class="text-[11px] text-slate-500">Ciclo largo</span></button>
+                        </div>
+                        <div id="quick-pulse-banner" class="hidden mt-4 p-3 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-between text-xs text-blue-800 font-medium">
+                            <span class="flex items-center gap-2"><i data-lucide="timer" class="w-4 h-4 animate-spin text-blue-600"></i><span id="quick-pulse-text">Apagado automático en 00:00</span></span>
+                            <button onclick="cancelQuickPulse()" class="underline hover:text-blue-950 font-bold">Cancelar</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="panel-schedule" class="hidden bg-white border border-slate-200/90 rounded-3xl p-6 shadow-sm">
+                    <div class="flex flex-wrap items-center justify-between gap-2 mb-5">
+                        <div>
+                            <h3 class="text-lg font-bold text-slate-900 flex items-center gap-2"><i data-lucide="calendar-clock" class="w-5 h-5 text-blue-600"></i>Programación por Días, Horas e Intervalos</h3>
+                            <p class="text-xs sm:text-sm text-slate-500 mt-0.5">Configura franjas horarias por días y decide si queda fija o funciona por intervalos dentro de esa franja.</p>
+                        </div>
+                    </div>
+                    <form onsubmit="addScheduleRule(event)" class="bg-slate-50 border border-slate-200/80 rounded-2xl p-4 sm:p-5 mb-6">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
+                            <div><label class="block text-xs font-bold text-slate-600 mb-1.5">Hora de Inicio (ON)</label><input type="time" id="sched-on" required value="07:00" class="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-slate-900 font-mono text-sm font-semibold focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"></div>
+                            <div><label class="block text-xs font-bold text-slate-600 mb-1.5">Hora de Fin (OFF)</label><input type="time" id="sched-off" required value="09:00" class="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-slate-900 font-mono text-sm font-semibold focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"></div>
+                        </div>
+                        <div class="mb-4">
+                            <label class="block text-xs font-bold text-slate-600 mb-2">Días de la semana</label>
+                            <div class="flex flex-wrap gap-2" id="day-selector">
+                                <button type="button" data-day="1" class="day-btn active w-9 h-9 rounded-xl text-xs font-bold bg-blue-600 text-white shadow-sm transition">L</button>
+                                <button type="button" data-day="2" class="day-btn active w-9 h-9 rounded-xl text-xs font-bold bg-blue-600 text-white shadow-sm transition">M</button>
+                                <button type="button" data-day="3" class="day-btn w-9 h-9 rounded-xl text-xs font-bold bg-white border border-slate-300 text-slate-600 hover:bg-slate-100 transition">X</button>
+                                <button type="button" data-day="4" class="day-btn w-9 h-9 rounded-xl text-xs font-bold bg-white border border-slate-300 text-slate-600 hover:bg-slate-100 transition">J</button>
+                                <button type="button" data-day="5" class="day-btn w-9 h-9 rounded-xl text-xs font-bold bg-white border border-slate-300 text-slate-600 hover:bg-slate-100 transition">V</button>
+                                <button type="button" data-day="6" class="day-btn w-9 h-9 rounded-xl text-xs font-bold bg-white border border-slate-300 text-slate-600 hover:bg-slate-100 transition">S</button>
+                                <button type="button" data-day="0" class="day-btn w-9 h-9 rounded-xl text-xs font-bold bg-white border border-slate-300 text-slate-600 hover:bg-slate-100 transition">D</button>
+                            </div>
+                        </div>
+                        <div class="mb-5 p-3.5 rounded-xl bg-white border border-slate-200">
+                            <div class="flex items-center justify-between">
+                                <div class="flex items-center gap-2"><i data-lucide="repeat" class="w-4 h-4 text-blue-600"></i><span class="text-xs font-bold text-slate-800">Activar intervalos dentro de este horario</span></div>
+                                <label class="relative inline-flex items-center cursor-pointer">
+                                    <input type="checkbox" id="sched-use-interval" onchange="toggleScheduleIntervalFields()" class="sr-only peer">
+                                    <div class="w-10 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
+                                </label>
+                            </div>
+                            <div id="sched-interval-fields" class="hidden grid-cols-2 gap-3 mt-3 pt-3 border-t border-slate-100">
+                                <div><label class="block text-[11px] font-bold text-blue-700 mb-1">Funciona (Minutos ON)</label><input type="number" id="sched-int-on" min="1" max="720" value="1" class="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm font-mono font-bold text-slate-900 focus:outline-none focus:border-blue-500"></div>
+                                <div><label class="block text-[11px] font-bold text-slate-600 mb-1">Descansa (Minutos OFF)</label><input type="number" id="sched-int-off" min="1" max="720" value="4" class="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm font-mono font-bold text-slate-900 focus:outline-none focus:border-blue-500"></div>
+                            </div>
+                        </div>
+                        <button type="submit" class="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm flex items-center justify-center gap-2 transition shadow-sm"><i data-lucide="plus-circle" class="w-4 h-4"></i><span>Guardar Programación en la Nube</span></button>
+                    </form>
+                    <div><h4 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3">Programaciones Guardadas</h4><div id="schedule-list" class="space-y-3"></div></div>
+                </div>
+
+                <div id="panel-interval" class="hidden bg-white border border-slate-200/90 rounded-3xl p-6 shadow-sm">
+                    <div class="mb-5">
+                        <h3 class="text-lg font-bold text-slate-900 flex items-center gap-2"><i data-lucide="repeat" class="w-5 h-5 text-blue-600"></i>Intervalos / Ciclos Independientes (24/7)</h3>
+                        <p class="text-xs sm:text-sm text-slate-500 mt-0.5">Ejecuta ciclos continuos inmediatos en el ESP32 sin depender de días u horas específicas.</p>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-5">
+                        <div class="bg-slate-50 border border-slate-200 p-4 rounded-2xl">
+                            <label class="flex items-center gap-2 text-xs font-bold text-blue-700 uppercase tracking-wider mb-2"><span class="w-2 h-2 rounded-full bg-blue-500"></span>Tiempo Encendida (ON)</label>
+                            <div class="flex items-center gap-2">
+                                <input type="number" id="interval-on-val" min="1" max="1440" value="5" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-lg font-mono font-bold text-slate-900 focus:outline-none focus:border-blue-500">
+                                <select id="interval-on-unit" class="bg-white border border-slate-300 rounded-xl px-3 py-2.5 text-sm font-medium text-slate-700 focus:outline-none"><option value="60" selected>Minutos</option><option value="1">Segundos</option></select>
+                            </div>
+                        </div>
+                        <div class="bg-slate-50 border border-slate-200 p-4 rounded-2xl">
+                            <label class="flex items-center gap-2 text-xs font-bold text-slate-600 uppercase tracking-wider mb-2"><span class="w-2 h-2 rounded-full bg-slate-400"></span>Tiempo Apagada (OFF)</label>
+                            <div class="flex items-center gap-2">
+                                <input type="number" id="interval-off-val" min="1" max="1440" value="5" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-lg font-mono font-bold text-slate-900 focus:outline-none focus:border-blue-500">
+                                <select id="interval-off-unit" class="bg-white border border-slate-300 rounded-xl px-3 py-2.5 text-sm font-medium text-slate-700 focus:outline-none"><option value="60" selected>Minutos</option><option value="1">Segundos</option></select>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="mb-5 px-4 py-3 rounded-xl bg-blue-50/70 border border-blue-200/80 text-xs text-blue-900 font-medium flex items-center gap-2.5"><i data-lucide="info" class="w-4 h-4 text-blue-600 shrink-0"></i><span id="interval-summary-text">Ejemplo: Estará 5 min encendida y 5 min apagada (ciclo total de 10 min).</span></div>
+                    <div class="flex gap-3 mb-6">
+                        <button id="btn-start-interval" onclick="startIntervalCycle()" class="flex-1 py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm flex items-center justify-center gap-2 transition shadow-sm"><i data-lucide="play" class="w-4 h-4 fill-white"></i><span>Iniciar Ciclo en ESP32</span></button>
+                        <button id="btn-stop-interval" onclick="stopIntervalCycle()" class="hidden flex-1 py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-sm flex items-center justify-center gap-2 transition"><i data-lucide="square" class="w-4 h-4 fill-white"></i><span>Detener Ciclo</span></button>
+                    </div>
+                    <div id="interval-countdown-box" class="bg-slate-50 border border-slate-200 rounded-2xl p-5 text-center">
+                        <p id="interval-phase-label" class="text-xs font-bold uppercase tracking-widest text-slate-500 mb-1">Ciclo en espera</p>
+                        <div id="interval-timer-display" class="text-4xl sm:text-5xl font-mono font-extrabold text-slate-800 my-2 tracking-tight">00:00</div>
+                        <div class="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden mt-3"><div id="interval-progress-bar" class="h-full bg-blue-500 transition-all duration-500 w-0"></div></div>
+                    </div>
+                </div>
+
+                <div id="panel-dual" class="hidden bg-white border border-slate-200/90 rounded-3xl p-6 shadow-sm">
+                    <div class="flex flex-wrap items-start justify-between gap-2 mb-4">
+                        <div>
+                            <h3 class="text-lg font-bold text-slate-900 flex items-center gap-2"><i data-lucide="layers" class="w-5 h-5 text-cyan-600"></i>Control Independiente (Relé 1 y Relé 2)</h3>
+                            <p class="text-xs sm:text-sm text-slate-500 mt-0.5">Renombra las máquinas en prueba para saber qué equipo controla cada relé y configúralas por separado.</p>
+                        </div>
+                    </div>
+                    <div class="mb-4 p-3.5 rounded-2xl bg-slate-50 border border-slate-200/90">
+                        <div class="flex items-center justify-between gap-2 mb-2.5">
+                            <span class="text-[11px] font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5"><i data-lucide="tag" class="w-3.5 h-3.5 text-cyan-600"></i>Etiquetas de prueba por relé</span>
+                            <button type="button" onclick="resetMachineNames()" class="text-[11px] font-semibold text-slate-500 hover:text-slate-800 transition">Restaurar por defecto</button>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div class="flex items-center gap-1.5">
+                                <span class="text-[10px] font-mono font-bold px-2 py-1.5 rounded-lg bg-cyan-100 text-cyan-800 shrink-0">R1</span>
+                                <input type="text" id="dual-name-input-1" maxlength="32" placeholder="Nombre Relé 1" onkeydown="if(event.key==='Enter'){event.preventDefault();saveMachineName(1);}" onblur="saveMachineName(1, true)" class="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:outline-none focus:border-cyan-500">
+                                <button type="button" onclick="saveMachineName(1)" title="Guardar nombre Relé 1" class="p-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white transition shrink-0"><i data-lucide="check" class="w-3.5 h-3.5"></i></button>
+                            </div>
+                            <div class="flex items-center gap-1.5">
+                                <span class="text-[10px] font-mono font-bold px-2 py-1.5 rounded-lg bg-slate-200 text-slate-800 shrink-0">R2</span>
+                                <input type="text" id="dual-name-input-2" maxlength="32" placeholder="Nombre Relé 2" onkeydown="if(event.key==='Enter'){event.preventDefault();saveMachineName(2);}" onblur="saveMachineName(2, true)" class="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:outline-none focus:border-cyan-500">
+                                <button type="button" onclick="saveMachineName(2)" title="Guardar nombre Relé 2" class="p-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white transition shrink-0"><i data-lucide="check" class="w-3.5 h-3.5"></i></button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3 mb-5">
+                        <button onclick="selectDualMachine(1)" id="dual-sel-1" class="p-3.5 rounded-2xl border-2 border-cyan-500 bg-cyan-50 text-left transition flex items-center justify-between gap-2">
+                            <div class="min-w-0"><p id="dual-title-1" class="text-xs font-extrabold uppercase tracking-wider text-cyan-800 truncate">Máquina 1</p><p class="text-[10px] font-mono text-cyan-700/80">Relé 1 • ozono_1</p><p id="dual-status-1" class="text-xs font-semibold text-slate-600 mt-0.5 truncate">Apagada • Manual</p></div>
+                            <span id="dual-dot-1" class="w-3 h-3 rounded-full bg-slate-300 shrink-0"></span>
+                        </button>
+                        <button onclick="selectDualMachine(2)" id="dual-sel-2" class="p-3.5 rounded-2xl border-2 border-slate-200 bg-slate-50 text-left transition flex items-center justify-between gap-2">
+                            <div class="min-w-0"><p id="dual-title-2" class="text-xs font-extrabold uppercase tracking-wider text-slate-700 truncate">Máquina 2</p><p class="text-[10px] font-mono text-slate-500">Relé 2 • ozono_2</p><p id="dual-status-2" class="text-xs font-semibold text-slate-500 mt-0.5 truncate">Apagada • Manual</p></div>
+                            <span id="dual-dot-2" class="w-3 h-3 rounded-full bg-slate-300 shrink-0"></span>
+                        </button>
+                    </div>
+                    <div class="bg-slate-100 p-1 rounded-xl flex gap-1 mb-5">
+                        <button onclick="setDualSubMode('manual')" id="dual-sub-manual" class="flex-1 py-2 px-2 rounded-lg text-xs font-bold bg-white text-cyan-700 shadow-sm transition">Manual</button>
+                        <button onclick="setDualSubMode('schedule')" id="dual-sub-schedule" class="flex-1 py-2 px-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 transition">Horario y Ciclos</button>
+                        <button onclick="setDualSubMode('interval')" id="dual-sub-interval" class="flex-1 py-2 px-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 transition">Intervalos 24/7</button>
+                    </div>
+                    <div id="dual-panel-manual">
+                        <button onclick="toggleDualManual()" id="dual-manual-btn" class="w-full py-3.5 px-5 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 bg-slate-900 hover:bg-slate-800 text-white transition shadow-sm mb-4"><i data-lucide="power" class="w-4 h-4"></i><span id="dual-manual-btn-text">ENCENDER MÁQUINA 1</span></button>
+                        <h4 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2.5">Impulso rápido independiente</h4>
+                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                            <button onclick="triggerDualQuickPulse(1)" class="py-2.5 px-2 rounded-xl bg-slate-50 hover:bg-cyan-50 border border-slate-200 text-xs font-bold text-cyan-700 transition">1 Min</button>
+                            <button onclick="triggerDualQuickPulse(5)" class="py-2.5 px-2 rounded-xl bg-slate-50 hover:bg-cyan-50 border border-slate-200 text-xs font-bold text-cyan-700 transition">5 Min</button>
+                            <button onclick="triggerDualQuickPulse(15)" class="py-2.5 px-2 rounded-xl bg-slate-50 hover:bg-cyan-50 border border-slate-200 text-xs font-bold text-cyan-700 transition">15 Min</button>
+                            <button onclick="triggerDualQuickPulse(30)" class="py-2.5 px-2 rounded-xl bg-slate-50 hover:bg-cyan-50 border border-slate-200 text-xs font-bold text-cyan-700 transition">30 Min</button>
+                        </div>
+                        <div id="dual-pulse-banner" class="hidden mt-3 p-3 rounded-xl bg-cyan-50 border border-cyan-200 flex items-center justify-between text-xs text-cyan-800 font-medium">
+                            <span id="dual-pulse-text">Apagado automático en 00:00</span>
+                            <button onclick="cancelDualQuickPulse()" class="underline font-bold">Cancelar</button>
+                        </div>
+                    </div>
+                    <div id="dual-panel-schedule" class="hidden">
+                        <form onsubmit="addDualScheduleRule(event)" class="bg-slate-50 border border-slate-200 rounded-2xl p-4 mb-4">
+                            <div class="grid grid-cols-2 gap-3 mb-3">
+                                <div><label class="block text-xs font-bold text-slate-600 mb-1">Inicio (ON)</label><input type="time" id="dual-sched-on" required value="08:00" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-mono text-sm font-semibold"></div>
+                                <div><label class="block text-xs font-bold text-slate-600 mb-1">Fin (OFF)</label><input type="time" id="dual-sched-off" required value="10:00" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-mono text-sm font-semibold"></div>
+                            </div>
+                            <div class="mb-3">
+                                <label class="block text-xs font-bold text-slate-600 mb-1.5">Días</label>
+                                <div class="flex flex-wrap gap-1.5" id="dual-day-selector">
+                                    <button type="button" data-day="1" class="dual-day-btn active w-8 h-8 rounded-lg text-xs font-bold bg-cyan-600 text-white">L</button>
+                                    <button type="button" data-day="2" class="dual-day-btn active w-8 h-8 rounded-lg text-xs font-bold bg-cyan-600 text-white">M</button>
+                                    <button type="button" data-day="3" class="dual-day-btn w-8 h-8 rounded-lg text-xs font-bold bg-white border border-slate-300 text-slate-600">X</button>
+                                    <button type="button" data-day="4" class="dual-day-btn w-8 h-8 rounded-lg text-xs font-bold bg-white border border-slate-300 text-slate-600">J</button>
+                                    <button type="button" data-day="5" class="dual-day-btn w-8 h-8 rounded-lg text-xs font-bold bg-white border border-slate-300 text-slate-600">V</button>
+                                    <button type="button" data-day="6" class="dual-day-btn w-8 h-8 rounded-lg text-xs font-bold bg-white border border-slate-300 text-slate-600">S</button>
+                                    <button type="button" data-day="0" class="dual-day-btn w-8 h-8 rounded-lg text-xs font-bold bg-white border border-slate-300 text-slate-600">D</button>
+                                </div>
+                            </div>
+                            <div class="mb-3 p-3 rounded-xl bg-white border border-slate-200">
+                                <div class="flex items-center justify-between"><span class="text-xs font-bold text-slate-800">Usar intervalos en este horario</span><input type="checkbox" id="dual-sched-use-interval" onchange="toggleDualScheduleIntervalFields()" class="w-4 h-4 accent-cyan-600"></div>
+                                <div id="dual-sched-interval-fields" class="hidden grid-cols-2 gap-2 mt-2.5 pt-2.5 border-t border-slate-100">
+                                    <input type="number" id="dual-sched-int-on" min="1" value="2" placeholder="Min ON" class="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold">
+                                    <input type="number" id="dual-sched-int-off" min="1" value="5" placeholder="Min OFF" class="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold">
+                                </div>
+                            </div>
+                            <button type="submit" class="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white font-bold text-xs flex items-center justify-center gap-2 transition"><i data-lucide="plus-circle" class="w-4 h-4"></i><span id="dual-save-sched-label">Guardar Horario en Máquina 1</span></button>
+                        </form>
+                        <div id="dual-schedule-list" class="space-y-2.5"></div>
+                    </div>
+                    <div id="dual-panel-interval" class="hidden">
+                        <div class="grid grid-cols-2 gap-3 mb-4">
+                            <div class="bg-slate-50 border border-slate-200 p-3 rounded-xl">
+                                <label class="text-[11px] font-bold text-cyan-700 uppercase">Tiempo ON</label>
+                                <div class="flex gap-1.5 mt-1"><input type="number" id="dual-int-on-val" min="1" value="5" class="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 font-mono font-bold text-sm"><select id="dual-int-on-unit" class="bg-white border border-slate-300 rounded-lg px-1.5 text-xs font-medium"><option value="60" selected>Min</option><option value="1">Seg</option></select></div>
+                            </div>
+                            <div class="bg-slate-50 border border-slate-200 p-3 rounded-xl">
+                                <label class="text-[11px] font-bold text-slate-600 uppercase">Tiempo OFF</label>
+                                <div class="flex gap-1.5 mt-1"><input type="number" id="dual-int-off-val" min="1" value="10" class="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 font-mono font-bold text-sm"><select id="dual-int-off-unit" class="bg-white border border-slate-300 rounded-lg px-1.5 text-xs font-medium"><option value="60" selected>Min</option><option value="1">Seg</option></select></div>
+                            </div>
+                        </div>
+                        <div class="flex gap-2 mb-4">
+                            <button id="dual-btn-start-int" onclick="startDualIntervalCycle()" class="flex-1 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition"><i data-lucide="play" class="w-3.5 h-3.5 fill-white"></i> Iniciar Ciclo</button>
+                            <button id="dual-btn-stop-int" onclick="stopDualIntervalCycle()" class="hidden flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition"><i data-lucide="square" class="w-3.5 h-3.5 fill-white"></i> Detener Ciclo</button>
+                        </div>
+                        <div class="bg-slate-50 border border-slate-200 rounded-xl p-4 text-center">
+                            <p id="dual-int-phase" class="text-[11px] font-bold uppercase tracking-widest text-slate-500">Ciclo en espera</p>
+                            <div id="dual-int-timer" class="text-3xl font-mono font-extrabold text-slate-800 my-1">00:00</div>
+                            <div class="w-full h-2 bg-slate-200 rounded-full overflow-hidden mt-2"><div id="dual-int-bar" class="h-full bg-cyan-500 transition-all duration-500 w-0"></div></div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="bg-white border border-slate-200/90 rounded-3xl p-5 sm:p-6 flex-1 flex flex-col shadow-sm">
+                    <div class="flex items-center justify-between mb-3">
+                        <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2"><i data-lucide="activity" class="w-4 h-4 text-blue-600"></i>Registro de Sincronización Firebase</h3>
+                        <button onclick="clearLogs()" class="text-xs font-semibold text-slate-400 hover:text-slate-700 transition">Limpiar</button>
+                    </div>
+                    <div id="activity-log" class="bg-slate-50 border border-slate-200/80 rounded-2xl p-3.5 h-44 overflow-y-auto font-mono text-xs space-y-2"></div>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <div id="settings-modal" class="hidden fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="bg-white border border-slate-200 rounded-3xl max-w-md w-full p-6 shadow-2xl">
+            <div class="flex items-center justify-between mb-4">
+                <h3 class="text-lg font-bold text-slate-900 flex items-center gap-2"><i data-lucide="database" class="w-5 h-5 text-blue-600"></i>Credenciales Firebase</h3>
+                <button onclick="toggleModal('settings-modal')" class="text-slate-400 hover:text-slate-700 p-1"><i data-lucide="x" class="w-5 h-5"></i></button>
+            </div>
+            <div class="space-y-3">
+                <div><label class="block text-xs font-bold text-slate-600 mb-1">Database URL</label><input type="text" id="fb-url-input" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:border-blue-500"></div>
+                <div><label class="block text-xs font-bold text-slate-600 mb-1">API Key</label><input type="text" id="fb-apikey-input" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:border-blue-500"></div>
+                <div><label class="block text-xs font-bold text-slate-600 mb-1">Project ID</label><input type="text" id="fb-project-input" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:border-blue-500"></div>
+                <p class="text-[11px] text-slate-500">Proyecto activo: <code>prueba-bombilla</code></p>
+            </div>
+            <div class="mt-6 flex justify-end gap-2">
+                <button onclick="saveFirebaseSettings()" class="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm transition">Guardar y Reconectar</button>
+            </div>
+        </div>
+    </div>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+        import { getDatabase, ref, set, update, onValue } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+
+        if (localStorage.getItem('fb_projectId') === 'tu-proyecto') {
+            localStorage.removeItem('fb_apiKey'); localStorage.removeItem('fb_databaseURL'); localStorage.removeItem('fb_projectId');
+        }
+
+        const FIREBASE_CONFIG = {
+            apiKey: localStorage.getItem('fb_apiKey') || "AIzaSyB77TXh8XKcuVn3k705ctuKc7cw-hIgeKo",
+            authDomain: (localStorage.getItem('fb_projectId') || "prueba-bombilla") + ".firebaseapp.com",
+            databaseURL: localStorage.getItem('fb_databaseURL') || "https://prueba-bombilla-default-rtdb.europe-west1.firebasedatabase.app",
+            projectId: localStorage.getItem('fb_projectId') || "prueba-bombilla",
+            storageBucket: "prueba-bombilla.firebasestorage.app",
+            messagingSenderId: "1044975027391",
+            appId: "1:1044975027391:web:44e6947c5bcea4a3bcf20a"
+        };
+
+        let db = null;
+        let firebaseConnected = false;
+        const DEFAULT_MACHINE_NAMES = { 1: 'Máquina 1', 2: 'Máquina 2' };
+        function loadSavedMachineName(num) { return localStorage.getItem(`ozono_name_${num}`) || DEFAULT_MACHINE_NAMES[num]; }
+
+        const state = {
+            bulbOn: false, mode: 'manual', uptimeSeconds: 0, quickPulseRemaining: 0, schedules: [],
+            intervalRunning: false, intervalPhase: 'ON', intervalRemainingSec: 0, intervalTotalPhaseSec: 0,
+            selectedDualMachine: 1, dualSubMode: 'manual',
+            machines: {
+                1: { path: 'ozono_1', relayLabel: 'Relé 1', name: loadSavedMachineName(1), on: false, mode: 'manual', schedules: [], quickPulseRemaining: 0, intervalRunning: false, intervalPhase: 'ON', intervalRemainingSec: 0, intervalTotalPhaseSec: 0, secOn: 300, secOff: 600 },
+                2: { path: 'ozono_2', relayLabel: 'Relé 2', name: loadSavedMachineName(2), on: false, mode: 'manual', schedules: [], quickPulseRemaining: 0, intervalRunning: false, intervalPhase: 'ON', intervalRemainingSec: 0, intervalTotalPhaseSec: 0, secOn: 300, secOff: 600 }
+            }
+        };
+
+        const DAYS_MAP = ['D', 'L', 'M', 'X', 'J', 'V', 'S'];
+
+        function initFirebase() {
+            document.getElementById('fb-url-input').value = FIREBASE_CONFIG.databaseURL;
+            document.getElementById('fb-apikey-input').value = FIREBASE_CONFIG.apiKey;
+            document.getElementById('fb-project-input').value = FIREBASE_CONFIG.projectId;
+            syncNameInputsFromState();
+            updateDualUI();
+
+            try {
+                const app = initializeApp(FIREBASE_CONFIG);
+                db = getDatabase(app);
+
+                onValue(ref(db, '.info/connected'), (snap) => {
+                    firebaseConnected = snap.val() === true;
+                    if (firebaseConnected) { updateConnStatus(true, "Firebase Conectado"); addLog("Conectado en tiempo real a prueba-bombilla.", "success"); }
+                    else { updateConnStatus(false, "Reconectando..."); }
+                });
+
+                onValue(ref(db, 'bombilla/estado_real'), (snapshot) => {
+                    if (state.mode !== 'dual') updateOzoneVisuals(Boolean(snapshot.val()));
+                });
+
+                onValue(ref(db, 'bombilla'), (snapshot) => {
+                    const data = snapshot.val();
+                    if (!data) return;
+                    const modeMap = { 0: 'manual', 1: 'schedule', 2: 'interval', 3: 'dual' };
+                    if (data.modo !== undefined && modeMap[data.modo] && modeMap[data.modo] !== state.mode) applyModeUI(modeMap[data.modo]);
+                    if (state.mode !== 'dual' && data.estado_real === undefined && data.modo === 0) updateOzoneVisuals(Boolean(data.manual));
+                    state.schedules = data.reglas ? Object.values(data.reglas) : [];
+                    renderSchedules();
+                });
+
+                [1, 2].forEach(num => {
+                    const m = state.machines[num];
+                    onValue(ref(db, m.path), (snap) => {
+                        const data = snap.val();
+                        if (!data) return;
+                        m.on = Boolean(data.estado_real !== undefined ? data.estado_real : data.manual);
+                        const mMap = { 0: 'manual', 1: 'schedule', 2: 'interval' };
+                        if (data.modo !== undefined && mMap[data.modo]) m.mode = mMap[data.modo];
+                        m.schedules = data.reglas ? Object.values(data.reglas) : [];
+                        if (typeof data.nombre === 'string' && data.nombre.trim()) {
+                            m.name = data.nombre.trim();
+                            localStorage.setItem(`ozono_name_${num}`, m.name);
+                            const input = document.getElementById(`dual-name-input-${num}`);
+                            if (input && document.activeElement !== input) input.value = m.name;
+                        }
+                        updateDualUI();
+                    });
+                });
+            } catch (err) {
+                updateConnStatus(false, "Error Firebase");
+                addLog("Error inicializando Firebase: " + err.message, "error");
+            }
+        }
+
+        function syncNameInputsFromState() {
+            [1, 2].forEach(num => { const input = document.getElementById(`dual-name-input-${num}`); if (input) input.value = state.machines[num].name; });
+        }
+
+        window.saveMachineName = async function(num, silentIfUnchanged = false) {
+            const m = state.machines[num];
+            const input = document.getElementById(`dual-name-input-${num}`);
+            const finalName = (input ? input.value : '').trim() || DEFAULT_MACHINE_NAMES[num];
+            if (silentIfUnchanged && finalName === m.name) return;
+            m.name = finalName;
+            if (input) input.value = finalName;
+            localStorage.setItem(`ozono_name_${num}`, finalName);
+            updateDualUI();
+            await syncToFirebase({ nombre: finalName }, m.path);
+            addLog(`${m.relayLabel} renombrado a "${finalName}".`, 'info');
+            if (!silentIfUnchanged) showToast(`${m.relayLabel}: "${finalName}" guardado.`, 'success');
+        };
+
+        window.resetMachineNames = async function() {
+            [1, 2].forEach(num => {
+                const m = state.machines[num];
+                m.name = DEFAULT_MACHINE_NAMES[num];
+                localStorage.setItem(`ozono_name_${num}`, m.name);
+                syncToFirebase({ nombre: m.name }, m.path);
+            });
+            syncNameInputsFromState(); updateDualUI(); showToast('Nombres restaurados por defecto.', 'info');
+        };
+
+        async function syncToFirebase(payload, customPath = 'bombilla') {
+            if (!db || !firebaseConnected) { showToast("Sin conexión a Firebase (guardado local).", "error"); return false; }
+            try { await update(ref(db, customPath), payload); return true; }
+            catch (e) { addLog(`Error enviando a ${customPath}: ${e.message}`, "error"); return false; }
+        }
+
+        function pickRuleForDay(rulesArray, day) {
+            const matches = rulesArray
+                .filter(r => r.active && Array.isArray(r.days) && r.days.includes(day))
+                .sort((a, b) => a.onTime.localeCompare(b.onTime));
+            if (!matches.length) return null;
+
+            const now = new Date();
+            const curMin = now.getHours() * 60 + now.getMinutes();
+            const toMin = (hhmm) => {
+                const [h, m] = hhmm.split(':').map(Number);
+                return h * 60 + m;
+            };
+
+            return matches.find(r => {
+                const start = toMin(r.onTime);
+                const end = toMin(r.offTime);
+                return start <= end ? (curMin >= start && curMin < end) : (curMin >= start || curMin < end);
+            }) || matches[0];
+        }
+
+        async function syncSchedulesToESP32(rulesArray, basePath) {
+            const semanaESP = {};
+            for (let d = 0; d < 7; d++) {
+                const reglaDia = pickRuleForDay(rulesArray, d);
+                if (reglaDia) {
+                    const [hOn, mOn] = reglaDia.onTime.split(':').map(Number);
+                    const [hOff, mOff] = reglaDia.offTime.split(':').map(Number);
+                    semanaESP[d] = {
+                        activo: true, hOn, mOn, hOff, mOff,
+                        usar_intervalo: Boolean(reglaDia.useInterval),
+                        int_on: parseInt(reglaDia.intervalOnMin) || 1,
+                        int_off: parseInt(reglaDia.intervalOffMin) || 1
+                    };
+                } else {
+                    semanaESP[d] = { activo: false, hOn: 0, mOn: 0, hOff: 0, mOff: 0, usar_intervalo: false, int_on: 5, int_off: 5 };
+                }
+            }
+            const reglasObj = {};
+            rulesArray.forEach(r => { reglasObj[r.id] = r; });
+
+            if (!db || !firebaseConnected) { showToast("No se pudo guardar: sin conexión a Firebase.", "error"); return false; }
+            try {
+                await set(ref(db, `${basePath}/reglas`), reglasObj);
+                await set(ref(db, `${basePath}/semana`), semanaESP);
+                addLog(`Horarios sincronizados en ${basePath}.`, "success");
+                return true;
+            } catch (e) {
+                addLog("Error guardando horarios: " + e.message, "error");
+                return false;
+            }
+        }
+
+        window.handleManualToggle = function() {
+            if (state.mode === 'dual') { window.toggleDualManual(); return; }
+            if (state.mode !== 'manual') window.setOperationMode('manual');
+            window.cancelQuickPulse();
+            const nuevoEstado = !state.bulbOn;
+            updateOzoneVisuals(nuevoEstado);
+            syncToFirebase({ modo: 0, manual: nuevoEstado });
+            addLog(`Orden manual global: ${nuevoEstado ? 'ENCENDER' : 'APAGAR'}`, nuevoEstado ? 'success' : 'warn');
+        };
+
+        window.setOperationMode = function(newMode) {
+            applyModeUI(newMode);
+            const modeNum = { manual: 0, schedule: 1, interval: 2, dual: 3 }[newMode];
+            syncToFirebase({ modo: modeNum });
+            if (newMode !== 'interval' && state.intervalRunning) window.stopIntervalCycle();
+        };
+
+        function applyModeUI(newMode) {
+            state.mode = newMode;
+            document.querySelectorAll('.mode-tab').forEach(btn => {
+                btn.className = 'mode-tab py-2.5 px-3 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 transition-all text-slate-600 hover:text-slate-900 hover:bg-slate-100';
+            });
+            document.getElementById(`mode-btn-${newMode}`).className = 'mode-tab py-2.5 px-3 rounded-xl text-sm font-bold flex items-center justify-center gap-2 transition-all bg-blue-600 text-white shadow-sm';
+            document.getElementById('panel-manual').classList.toggle('hidden', newMode !== 'manual');
+            document.getElementById('panel-schedule').classList.toggle('hidden', newMode !== 'schedule');
+            document.getElementById('panel-interval').classList.toggle('hidden', newMode !== 'interval');
+            document.getElementById('panel-dual').classList.toggle('hidden', newMode !== 'dual');
+            const badgeNames = { manual: 'Modo Manual', schedule: 'Horario Programado', interval: 'Intervalos 24/7', dual: '2 Máquinas Independientes' };
+            document.getElementById('active-mode-badge').textContent = badgeNames[newMode];
+            if (newMode === 'dual') { updateDualUI(); }
+            else { document.getElementById('channel-label').textContent = 'Global • O₃ #1 + #2'; updateOzoneVisuals(state.bulbOn); }
+        }
+
+        window.triggerQuickPulse = function(minutes) {
+            state.quickPulseRemaining = minutes * 60;
+            document.getElementById('quick-pulse-banner').classList.remove('hidden');
+            updateOzoneVisuals(true);
+            syncToFirebase({ modo: 0, manual: true });
+            showToast(`Ozono encendido por ${minutes} min.`, 'success');
+        };
+        window.cancelQuickPulse = function() { state.quickPulseRemaining = 0; document.getElementById('quick-pulse-banner').classList.add('hidden'); };
+
+        window.toggleScheduleIntervalFields = function() {
+            const isChecked = document.getElementById('sched-use-interval').checked;
+            const fields = document.getElementById('sched-interval-fields');
+            fields.classList.toggle('hidden', !isChecked);
+            fields.classList.toggle('grid', isChecked);
+        };
+
+        window.addScheduleRule = async function(e) {
+            e.preventDefault();
+            const onTime = document.getElementById('sched-on').value;
+            const offTime = document.getElementById('sched-off').value;
+            const useInterval = document.getElementById('sched-use-interval').checked;
+            const intervalOnMin = parseInt(document.getElementById('sched-int-on').value) || 1;
+            const intervalOffMin = parseInt(document.getElementById('sched-int-off').value) || 1;
+            const selectedDays = Array.from(document.querySelectorAll('.day-btn.active')).map(b => parseInt(b.dataset.day));
+            if (!selectedDays.length) return showToast('Selecciona al menos un día.', 'error');
+            state.schedules.push({ id: Date.now(), onTime, offTime, days: selectedDays, active: true, useInterval, intervalOnMin, intervalOffMin });
+            renderSchedules();
+            if (await syncSchedulesToESP32(state.schedules, 'bombilla')) {
+                applyModeUI('schedule');
+                await syncToFirebase({ modo: 1 });
+                showToast('Programación guardada.', 'success');
+            }
+        };
+        window.toggleScheduleRule = async function(id) {
+            const r = state.schedules.find(x => x.id === id);
+            if (r) { r.active = !r.active; renderSchedules(); await syncSchedulesToESP32(state.schedules, 'bombilla'); }
+        };
+        window.deleteScheduleRule = async function(id) {
+            state.schedules = state.schedules.filter(x => x.id !== id);
+            renderSchedules();
+            await syncSchedulesToESP32(state.schedules, 'bombilla');
+        };
+
+        window.startIntervalCycle = function() {
+            const secOn = (parseInt(document.getElementById('interval-on-val').value) || 1) * parseInt(document.getElementById('interval-on-unit').value);
+            const secOff = (parseInt(document.getElementById('interval-off-val').value) || 1) * parseInt(document.getElementById('interval-off-unit').value);
+            state.intervalRunning = true; state.intervalPhase = 'ON'; state.intervalTotalPhaseSec = secOn; state.intervalRemainingSec = secOn;
+            document.getElementById('btn-start-interval').classList.add('hidden');
+            document.getElementById('btn-stop-interval').classList.remove('hidden');
+            syncToFirebase({ modo: 2, intervalo: { sec_on: secOn, sec_off: secOff, min_on: Math.ceil(secOn/60), min_off: Math.ceil(secOff/60) } });
+        };
+        window.stopIntervalCycle = function() {
+            state.intervalRunning = false;
+            document.getElementById('btn-start-interval').classList.remove('hidden');
+            document.getElementById('btn-stop-interval').classList.add('hidden');
+            document.getElementById('interval-phase-label').textContent = 'Ciclo detenido';
+            document.getElementById('interval-timer-display').textContent = '00:00';
+            document.getElementById('interval-progress-bar').style.width = '0%';
+            syncToFirebase({ modo: 0, manual: false });
+        };
+
+        window.selectDualMachine = function(num) {
+            state.selectedDualMachine = num;
+            document.getElementById('dual-sel-1').className = num === 1 ? 'p-3.5 rounded-2xl border-2 border-cyan-500 bg-cyan-50 text-left transition flex items-center justify-between gap-2' : 'p-3.5 rounded-2xl border-2 border-slate-200 bg-slate-50 text-left transition flex items-center justify-between gap-2';
+            document.getElementById('dual-sel-2').className = num === 2 ? 'p-3.5 rounded-2xl border-2 border-cyan-500 bg-cyan-50 text-left transition flex items-center justify-between gap-2' : 'p-3.5 rounded-2xl border-2 border-slate-200 bg-slate-50 text-left transition flex items-center justify-between gap-2';
+            updateDualUI();
+        };
+
+        window.setDualSubMode = function(sub) {
+            state.dualSubMode = sub;
+            ['manual', 'schedule', 'interval'].forEach(k => {
+                document.getElementById(`dual-sub-${k}`).className = k === sub ? 'flex-1 py-2 px-2 rounded-lg text-xs font-bold bg-white text-cyan-700 shadow-sm transition' : 'flex-1 py-2 px-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 transition';
+                document.getElementById(`dual-panel-${k}`).classList.toggle('hidden', k !== sub);
+            });
+            updateDualUI();
+        };
+
+        window.toggleDualManual = function() {
+            const m = state.machines[state.selectedDualMachine];
+            m.on = !m.on; m.mode = 'manual'; m.quickPulseRemaining = 0;
+            syncToFirebase({ modo: 3 }, 'bombilla');
+            syncToFirebase({ modo: 0, manual: m.on }, m.path);
+            addLog(`${m.name} (${m.relayLabel}, manual): ${m.on ? 'ENCENDER' : 'APAGAR'}`, m.on ? 'success' : 'warn');
+            updateDualUI();
+        };
+
+        window.triggerDualQuickPulse = function(minutes) {
+            const m = state.machines[state.selectedDualMachine];
+            m.on = true; m.mode = 'manual'; m.quickPulseRemaining = minutes * 60;
+            syncToFirebase({ modo: 3 }, 'bombilla');
+            syncToFirebase({ modo: 0, manual: true }, m.path);
+            showToast(`${m.name} (${m.relayLabel}) encendida por ${minutes} min.`, 'success');
+            updateDualUI();
+        };
+        window.cancelDualQuickPulse = function() { state.machines[state.selectedDualMachine].quickPulseRemaining = 0; updateDualUI(); };
+
+        window.toggleDualScheduleIntervalFields = function() {
+            const isChecked = document.getElementById('dual-sched-use-interval').checked;
+            const el = document.getElementById('dual-sched-interval-fields');
+            el.classList.toggle('hidden', !isChecked);
+            el.classList.toggle('grid', isChecked);
+        };
+
+        window.addDualScheduleRule = async function(e) {
+            e.preventDefault();
+            const m = state.machines[state.selectedDualMachine];
+            const onTime = document.getElementById('dual-sched-on').value;
+            const offTime = document.getElementById('dual-sched-off').value;
+            const useInterval = document.getElementById('dual-sched-use-interval').checked;
+            const intervalOnMin = parseInt(document.getElementById('dual-sched-int-on').value) || 1;
+            const intervalOffMin = parseInt(document.getElementById('dual-sched-int-off').value) || 1;
+            const selectedDays = Array.from(document.querySelectorAll('.dual-day-btn.active')).map(b => parseInt(b.dataset.day));
+            if (!selectedDays.length) return showToast('Selecciona al menos un día.', 'error');
+
+            m.schedules.push({ id: Date.now(), onTime, offTime, days: selectedDays, active: true, useInterval, intervalOnMin, intervalOffMin });
+            m.mode = 'schedule';
+            if (await syncSchedulesToESP32(m.schedules, m.path)) {
+                await syncToFirebase({ modo: 3 }, 'bombilla');
+                await syncToFirebase({ modo: 1, nombre: m.name }, m.path);
+                showToast(`Horario guardado en ${m.name} (${m.relayLabel}).`, 'success');
+            }
+            updateDualUI();
+        };
+
+        window.toggleDualScheduleRule = async function(id) {
+            const m = state.machines[state.selectedDualMachine];
+            const r = m.schedules.find(x => x.id === id);
+            if (r) { r.active = !r.active; await syncSchedulesToESP32(m.schedules, m.path); updateDualUI(); }
+        };
+        window.deleteDualScheduleRule = async function(id) {
+            const m = state.machines[state.selectedDualMachine];
+            m.schedules = m.schedules.filter(x => x.id !== id);
+            await syncSchedulesToESP32(m.schedules, m.path);
+            updateDualUI();
+        };
+
+        window.startDualIntervalCycle = function() {
+            const m = state.machines[state.selectedDualMachine];
+            m.secOn = (parseInt(document.getElementById('dual-int-on-val').value) || 1) * parseInt(document.getElementById('dual-int-on-unit').value);
+            m.secOff = (parseInt(document.getElementById('dual-int-off-val').value) || 1) * parseInt(document.getElementById('dual-int-off-unit').value);
+            m.mode = 'interval'; m.intervalRunning = true; m.intervalPhase = 'ON'; m.intervalTotalPhaseSec = m.secOn; m.intervalRemainingSec = m.secOn;
+            syncToFirebase({ modo: 3 }, 'bombilla');
+            syncToFirebase({ modo: 2, intervalo: { sec_on: m.secOn, sec_off: m.secOff } }, m.path);
+            addLog(`Intervalo iniciado en ${m.name} (${m.relayLabel}): ${m.secOn}s ON / ${m.secOff}s OFF`, 'success');
+            updateDualUI();
+        };
+        window.stopDualIntervalCycle = function() {
+            const m = state.machines[state.selectedDualMachine];
+            m.intervalRunning = false; m.mode = 'manual'; m.on = false;
+            syncToFirebase({ modo: 0, manual: false }, m.path);
+            updateDualUI();
+        };
+
+        function updateDualUI() {
+            const modeText = { manual: 'Manual', schedule: 'Horario', interval: 'Intervalo' };
+            [1, 2].forEach(n => {
+                const m = state.machines[n];
+                document.getElementById(`dual-title-${n}`).textContent = m.name;
+                document.getElementById(`dual-status-${n}`).textContent = `${m.on ? 'Encendida' : 'Apagada'} • ${modeText[m.mode]}`;
+                document.getElementById(`dual-dot-${n}`).className = m.on ? 'w-3 h-3 rounded-full bg-cyan-500 shadow-sm shadow-cyan-400 shrink-0' : 'w-3 h-3 rounded-full bg-slate-300 shrink-0';
+            });
+
+            const m = state.machines[state.selectedDualMachine];
+            document.getElementById('dual-save-sched-label').textContent = `Guardar Horario en ${m.name} (${m.relayLabel})`;
+            if (state.mode === 'dual') {
+                document.getElementById('channel-label').textContent = `Independiente • ${m.name} (${m.relayLabel})`;
+                updateOzoneVisuals(m.on);
+            }
+
+            const btn = document.getElementById('dual-manual-btn');
+            document.getElementById('dual-manual-btn-text').textContent = m.on ? `APAGAR ${m.name.toUpperCase()} (${m.relayLabel.toUpperCase()})` : `ENCENDER ${m.name.toUpperCase()} (${m.relayLabel.toUpperCase()})`;
+            btn.className = m.on ? 'w-full py-3.5 px-5 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 bg-cyan-600 hover:bg-cyan-700 text-white transition shadow-sm mb-4' : 'w-full py-3.5 px-5 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 bg-slate-900 hover:bg-slate-800 text-white transition shadow-sm mb-4';
+
+            document.getElementById('dual-pulse-banner').classList.toggle('hidden', m.quickPulseRemaining <= 0);
+            document.getElementById('dual-btn-start-int').classList.toggle('hidden', m.intervalRunning);
+            document.getElementById('dual-btn-stop-int').classList.toggle('hidden', !m.intervalRunning);
+
+            const list = document.getElementById('dual-schedule-list');
+            if (!m.schedules.length) {
+                list.innerHTML = `<p class="text-xs text-slate-400 text-center py-3">Sin horarios en ${m.name} (${m.relayLabel}).</p>`;
+            } else {
+                list.innerHTML = m.schedules.map(r => `
+                    <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+                        <div class="text-xs">
+                            <span class="font-mono font-bold text-cyan-700">${r.onTime}</span> ➔ <span class="font-mono font-bold text-rose-600">${r.offTime}</span>
+                            <span class="ml-2 text-slate-500">${r.useInterval ? `${r.intervalOnMin}m ON / ${r.intervalOffMin}m OFF` : 'Continuo'}</span>
+                        </div>
+                        <div class="flex gap-1.5">
+                            <button onclick="toggleDualScheduleRule(${r.id})" class="px-2 py-1 rounded-lg text-[11px] font-bold ${r.active ? 'bg-cyan-100 text-cyan-800' : 'bg-slate-200 text-slate-600'}">${r.active ? 'ON' : 'OFF'}</button>
+                            <button onclick="deleteDualScheduleRule(${r.id})" class="p-1 text-slate-400 hover:text-rose-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                        </div>
+                    </div>
+                `).join('');
+                if (window.lucide) lucide.createIcons();
+            }
+        }
+
+        function updateOzoneVisuals(turnOn) {
+            state.bulbOn = turnOn;
+            const stream = document.getElementById('ozone-stream'), led = document.getElementById('ozone-led'), core = document.getElementById('ozone-core'), nozzle = document.getElementById('ozone-nozzle'), o3Text = document.getElementById('ozone-text'), body = document.getElementById('ozone-body'), wrapper = document.getElementById('ozone-svg-wrapper'), ambient = document.getElementById('ambient-layer'), statusText = document.getElementById('ozone-status-text'), subStatus = document.getElementById('ozone-substatus'), powerBtn = document.getElementById('main-power-btn'), btnLabel = document.getElementById('power-btn-label');
+            if (turnOn) {
+                stream.classList.remove('opacity-0'); led.setAttribute('fill', '#22D3EE'); core.setAttribute('fill', '#06B6D4'); nozzle.setAttribute('stroke', '#22D3EE'); o3Text.setAttribute('fill', '#22D3EE'); body.setAttribute('stroke', '#06B6D4'); wrapper.classList.add('ozone-glow-on'); ambient.classList.remove('opacity-0'); statusText.textContent = 'EMITIENDO OZONO (O₃)'; statusText.classList.replace('text-slate-700', 'text-cyan-600'); subStatus.textContent = 'Relé SSR cerrado (220V AC activos • Generando O₃)'; powerBtn.className = 'z-10 w-full py-4 px-6 rounded-2xl font-bold text-base sm:text-lg flex items-center justify-center gap-3 transition-all duration-300 bg-cyan-600 hover:bg-cyan-700 text-white shadow-md shadow-cyan-500/25 active:scale-[0.98]'; btnLabel.textContent = 'APAGAR OZONO';
+            } else {
+                stream.classList.add('opacity-0'); led.setAttribute('fill', '#475569'); core.setAttribute('fill', '#1E293B'); nozzle.setAttribute('stroke', '#64748B'); o3Text.setAttribute('fill', '#64748B'); body.setAttribute('stroke', '#94A3B8'); wrapper.classList.remove('ozone-glow-on'); ambient.classList.add('opacity-0'); statusText.textContent = 'OZONO APAGADO'; statusText.classList.replace('text-cyan-600', 'text-slate-700'); subStatus.textContent = 'Relé SSR abierto (Sin emisión de O₃)'; powerBtn.className = 'z-10 w-full py-4 px-6 rounded-2xl font-bold text-base sm:text-lg flex items-center justify-center gap-3 transition-all duration-300 bg-slate-900 hover:bg-slate-800 text-white shadow-md active:scale-[0.98]'; btnLabel.textContent = 'ENCENDER OZONO';
+            }
+        }
+
+        function renderSchedules() {
+            const container = document.getElementById('schedule-list');
+            if (!state.schedules.length) { container.innerHTML = `<p class="text-xs text-slate-400 text-center py-4">No hay programaciones guardadas aún.</p>`; return; }
+            container.innerHTML = state.schedules.map(rule => {
+                const daysBadges = [1, 2, 3, 4, 5, 6, 0].map(d => `<span class="w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-bold ${rule.days.includes(d) ? 'bg-blue-100 text-blue-800 border border-blue-300' : 'bg-slate-100 text-slate-400'}">${DAYS_MAP[d]}</span>`).join('');
+                const modeBadge = rule.useInterval ? `<span class="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md mt-2">Intervalos: ${rule.intervalOnMin}m ON / ${rule.intervalOffMin}m OFF</span>` : `<span class="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md mt-2">Encendido continuo</span>`;
+                return `<div class="p-4 rounded-2xl bg-slate-50 border ${rule.active ? 'border-slate-200' : 'border-slate-200/50 opacity-60'} flex items-center justify-between gap-3"><div><div class="flex items-center gap-2 font-mono text-sm font-bold text-slate-900"><span class="text-blue-600">${rule.onTime}</span><span class="text-slate-400 text-xs">➔</span><span class="text-rose-600">${rule.offTime}</span></div><div class="flex gap-1 mt-1.5">${daysBadges}</div><div>${modeBadge}</div></div><div class="flex items-center gap-2"><button onclick="toggleScheduleRule(${rule.id})" class="px-3 py-1.5 rounded-xl text-xs font-bold ${rule.active ? 'bg-blue-100 text-blue-800' : 'bg-slate-200 text-slate-600'}">${rule.active ? 'Activo' : 'Pausado'}</button><button onclick="deleteScheduleRule(${rule.id})" class="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"><i data-lucide="trash-2" class="w-4 h-4"></i></button></div></div>`;
+            }).join('');
+            if (window.lucide) lucide.createIcons();
+        }
+
+        function updateConnStatus(ok, text) {
+            document.getElementById('conn-dot').className = `w-2 h-2 rounded-full ${ok ? 'bg-cyan-500' : 'bg-amber-500 animate-pulse'}`;
+            document.getElementById('conn-text').textContent = text;
+        }
+        function addLog(message, type = 'info') {
+            const logBox = document.getElementById('activity-log');
+            const time = new Date().toLocaleTimeString('es-ES');
+            const colors = { info: 'text-slate-600', success: 'text-blue-700 font-semibold', warn: 'text-amber-700', error: 'text-rose-600 font-semibold' };
+            const entry = document.createElement('div');
+            entry.className = 'flex items-start gap-2 border-b border-slate-200/70 pb-1.5';
+            entry.innerHTML = `<span class="text-slate-400 shrink-0">[${time}]</span><span class="${colors[type]} break-all">${message}</span>`;
+            logBox.prepend(entry);
+        }
+        function showToast(msg, type = 'info') {
+            const container = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+            const bg = { info: 'bg-slate-800 text-white', success: 'bg-cyan-600 text-white', error: 'bg-rose-600 text-white' };
+            toast.className = `pointer-events-auto px-4 py-3 rounded-xl shadow-lg text-xs sm:text-sm font-semibold ${bg[type]}`;
+            toast.textContent = msg;
+            container.appendChild(toast);
+            setTimeout(() => toast.remove(), 3200);
+        }
+        window.saveFirebaseSettings = function() {
+            localStorage.setItem('fb_databaseURL', document.getElementById('fb-url-input').value.trim());
+            localStorage.setItem('fb_apiKey', document.getElementById('fb-apikey-input').value.trim());
+            localStorage.setItem('fb_projectId', document.getElementById('fb-project-input').value.trim());
+            location.reload();
+        };
+        window.toggleModal = (id) => document.getElementById(id).classList.toggle('hidden');
+        window.clearLogs = () => document.getElementById('activity-log').innerHTML = '';
+
+        setInterval(() => {
+            document.getElementById('live-clock').textContent = new Date().toLocaleTimeString('es-ES');
+            if (state.bulbOn) {
+                state.uptimeSeconds++;
+                const m = Math.floor(state.uptimeSeconds / 60).toString().padStart(2, '0');
+                const s = (state.uptimeSeconds % 60).toString().padStart(2, '0');
+                document.getElementById('uptime-counter').textContent = `${m}m ${s}s`;
+            }
+            if (state.mode === 'manual' && state.quickPulseRemaining > 0) {
+                state.quickPulseRemaining--;
+                const m = Math.floor(state.quickPulseRemaining / 60).toString().padStart(2, '0');
+                const s = (state.quickPulseRemaining % 60).toString().padStart(2, '0');
+                document.getElementById('quick-pulse-text').textContent = `Apagado automático en ${m}:${s}`;
+                if (state.quickPulseRemaining === 0) { document.getElementById('quick-pulse-banner').classList.add('hidden'); syncToFirebase({ modo: 0, manual: false }); }
+            }
+            if (state.mode === 'interval' && state.intervalRunning) {
+                state.intervalRemainingSec--;
+                if (state.intervalRemainingSec <= 0) {
+                    const onSec = (parseInt(document.getElementById('interval-on-val').value) || 1) * parseInt(document.getElementById('interval-on-unit').value);
+                    const offSec = (parseInt(document.getElementById('interval-off-val').value) || 1) * parseInt(document.getElementById('interval-off-unit').value);
+                    state.intervalPhase = state.intervalPhase === 'ON' ? 'OFF' : 'ON';
+                    state.intervalTotalPhaseSec = state.intervalPhase === 'ON' ? onSec : offSec;
+                    state.intervalRemainingSec = state.intervalTotalPhaseSec;
+                }
+                const m = Math.floor(state.intervalRemainingSec / 60).toString().padStart(2, '0');
+                const s = (state.intervalRemainingSec % 60).toString().padStart(2, '0');
+                document.getElementById('interval-phase-label').textContent = state.intervalPhase === 'ON' ? 'FASE ACTIVA (ON)' : 'FASE DESCANSO (OFF)';
+                document.getElementById('interval-timer-display').textContent = `${m}:${s}`;
+                document.getElementById('interval-progress-bar').style.width = `${((state.intervalTotalPhaseSec - state.intervalRemainingSec) / state.intervalTotalPhaseSec) * 100}%`;
+            }
+
+            [1, 2].forEach(num => {
+                const m = state.machines[num];
+                if (m.quickPulseRemaining > 0) {
+                    m.quickPulseRemaining--;
+                    if (state.selectedDualMachine === num) {
+                        const mm = Math.floor(m.quickPulseRemaining / 60).toString().padStart(2, '0');
+                        const ss = (m.quickPulseRemaining % 60).toString().padStart(2, '0');
+                        document.getElementById('dual-pulse-text').textContent = `Apagado automático en ${mm}:${ss}`;
+                    }
+                    if (m.quickPulseRemaining === 0) { m.on = false; syncToFirebase({ modo: 0, manual: false }, m.path); updateDualUI(); }
+                }
+                if (m.intervalRunning) {
+                    m.intervalRemainingSec--;
+                    if (m.intervalRemainingSec <= 0) {
+                        m.intervalPhase = m.intervalPhase === 'ON' ? 'OFF' : 'ON';
+                        m.intervalTotalPhaseSec = m.intervalPhase === 'ON' ? m.secOn : m.secOff;
+                        m.intervalRemainingSec = m.intervalTotalPhaseSec;
+                    }
+                    if (state.selectedDualMachine === num) {
+                        const mm = Math.floor(m.intervalRemainingSec / 60).toString().padStart(2, '0');
+                        const ss = (m.intervalRemainingSec % 60).toString().padStart(2, '0');
+                        document.getElementById('dual-int-phase').textContent = m.intervalPhase === 'ON' ? 'FASE ACTIVA (ON)' : 'FASE DESCANSO (OFF)';
+                        document.getElementById('dual-int-timer').textContent = `${mm}:${ss}`;
+                        document.getElementById('dual-int-bar').style.width = `${((m.intervalTotalPhaseSec - m.intervalRemainingSec) / m.intervalTotalPhaseSec) * 100}%`;
+                    }
+                }
+            });
+        }, 1000);
+
+        document.querySelectorAll('.day-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                btn.classList.toggle('active');
+                btn.className = btn.classList.contains('active') ? 'day-btn active w-9 h-9 rounded-xl text-xs font-bold bg-blue-600 text-white shadow-sm transition' : 'day-btn w-9 h-9 rounded-xl text-xs font-bold bg-white border border-slate-300 text-slate-600 hover:bg-slate-100 transition';
+            });
+        });
+        document.querySelectorAll('.dual-day-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                btn.classList.toggle('active');
+                btn.className = btn.classList.contains('active') ? 'dual-day-btn active w-8 h-8 rounded-lg text-xs font-bold bg-cyan-600 text-white' : 'dual-day-btn w-8 h-8 rounded-lg text-xs font-bold bg-white border border-slate-300 text-slate-600';
+            });
+        });
+        ['interval-on-val', 'interval-on-unit', 'interval-off-val', 'interval-off-unit'].forEach(id => {
+            document.getElementById(id).addEventListener('input', () => {
+                const onV = document.getElementById('interval-on-val').value;
+                const onU = document.getElementById('interval-on-unit').value === '60' ? 'min' : 'seg';
+                const offV = document.getElementById('interval-off-val').value;
+                const offU = document.getElementById('interval-off-unit').value === '60' ? 'min' : 'seg';
+                document.getElementById('interval-summary-text').textContent = `Ciclo independiente: ${onV} ${onU} ENCENDIDA y ${offV} ${offU} APAGADA.`;
+            });
+        });
+
+        if (window.lucide) lucide.createIcons();
+        initFirebase();
+    </script>
+</body>
+</html>
